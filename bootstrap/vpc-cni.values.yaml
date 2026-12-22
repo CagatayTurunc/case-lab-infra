@@ -1,0 +1,10 @@
+# Pod'lara VPC'den IP veren ağ eklentisi (chart: eks/aws-vpc-cni 1.23.4)
+# Chart varsayılan olarak us-west-2'den image çeker, bizim iznimiz eu-west-1 için
+init:
+  image:
+    region: eu-west-1
+image:
+  region: eu-west-1
+nodeAgent:
+  image:
+    region: eu-west-1

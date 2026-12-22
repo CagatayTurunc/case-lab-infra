@@ -31,11 +31,9 @@ module "eks" {
   # Boundary eks-auth'a izin vermediği için Pod Identity yerine IRSA
   enable_irsa = true
 
-  addons = {
-    vpc-cni    = { before_compute = true }
-    kube-proxy = {}
-    coredns    = {}
-  }
+  # Boundary eks:CreateAddon'a izin vermiyor. vpc-cni, kube-proxy ve coredns
+  # EKS addon'u olarak değil, bootstrap/ klasöründen kurulur (self-managed).
+  addons = {}
 
   eks_managed_node_groups = {
     default = {
