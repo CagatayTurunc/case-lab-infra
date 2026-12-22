@@ -1,0 +1,116 @@
+name: terraform
+
+# Pull request: plan çalışır, sonucu PR'a yorum olarak yazılır
+# main'e merge: plan yeniden alınır, silme yoksa apply edilir
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "live/root.hcl"
+      - "live/lab/env.hcl"
+      - "live/lab/eu-west-1/region.hcl"
+      - "live/lab/eu-west-1/ecr/**"
+      - "live/lab/eu-west-1/vpc/**"
+      - "modules/ecr/**"
+      - "modules/vpc/**"
+      - ".github/workflows/terraform.yaml"
+  push:
+    branches: [main]
+    paths:
+      - "live/root.hcl"
+      - "live/lab/env.hcl"
+      - "live/lab/eu-west-1/region.hcl"
+      - "live/lab/eu-west-1/ecr/**"
+      - "live/lab/eu-west-1/vpc/**"
+      - "modules/ecr/**"
+      - "modules/vpc/**"
+      - ".github/workflows/terraform.yaml"
+
+permissions:
+  contents: read
+  id-token: write
+  pull-requests: write
+
+# Aynı anda iki apply çalışmasın; başlamış apply yarıda kesilmesin
+concurrency:
+  group: terraform-${{ github.event.pull_request.number || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  AWS_REGION: eu-west-1
+  ACCOUNT_ID: "471112841735"
+  TERRAFORM_VERSION: "1.17.3"
+  TERRAGRUNT_VERSION: "1.2.4"
+  TERRAGRUNT_SHA256: 333353b0cf5de257062f8794028f6dafe3c321782776b3ae8462954afa740bf7
+  TG_TF_PATH: terraform
+  TG_NON_INTERACTIVE: "true"
+  TG_TF_FORWARD_STDOUT: "true"
+
+jobs:
+  terraform:
+    name: ${{ github.event_name == 'pull_request' && 'plan' || 'apply' }} (${{ matrix.component }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # eks, github-actions-role ve terraform-ci-roles elle uygulanır (IAM yetkisi)
+        component: [ecr, vpc]
+    defaults:
+      run:
+        working-directory: live/lab/eu-west-1/${{ matrix.component }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Terragrunt kur
+        run: |
+          curl -fsSL -o /tmp/terragrunt \
+            "https://github.com/gruntwork-io/terragrunt/releases/download/v${TERRAGRUNT_VERSION}/terragrunt_linux_amd64"
+          echo "${TERRAGRUNT_SHA256}  /tmp/terragrunt" | sha256sum --check
+          sudo install -m 0755 /tmp/terragrunt /usr/local/bin/terragrunt
+
+      # PR'da salt okunur rol, main'de yazma yetkili rol
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::${{ env.ACCOUNT_ID }}:role/case-lab-terraform-${{ github.event_name == 'pull_request' && 'plan' || 'apply' }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # plan rolü state'e yazamaz, bu yüzden PR'da kilit alınmaz
+      - name: Plan
+        run: |
+          terragrunt plan -out=tfplan -lock=${{ github.event_name != 'pull_request' }}
+          terragrunt show -no-color tfplan > "$RUNNER_TEMP/plan.txt"
+          terragrunt show -json tfplan > "$RUNNER_TEMP/plan.json"
+          {
+            echo "### Plan: ${{ matrix.component }}"
+            echo '```'
+            head -c 60000 "$RUNNER_TEMP/plan.txt"
+            echo
+            echo '```'
+          } > "$RUNNER_TEMP/comment.md"
+          cat "$RUNNER_TEMP/comment.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: PR'a yorum yaz
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr comment "${{ github.event.pull_request.number }}" --body-file "$RUNNER_TEMP/comment.md"
+
+      # Silme veya yeniden oluşturma varsa dur: elle bakılmalı
+      - name: Silme kontrolü
+        run: |
+          deleted=$(jq -r '.resource_changes[]? | select(.change.actions | index("delete")) | .address' "$RUNNER_TEMP/plan.json")
+          if [ -n "$deleted" ]; then
+            echo "::error::Plan kaynak siliyor, pipeline durduruldu"
+            echo "$deleted"
+            exit 1
+          fi
+
+      - name: Apply
+        if: github.event_name == 'push'
+        run: terragrunt apply tfplan
