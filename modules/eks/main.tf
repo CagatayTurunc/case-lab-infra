@@ -28,6 +28,19 @@ module "eks" {
   create_cloudwatch_log_group = false
   enabled_log_types           = []
 
+  # Rancher, Kubernetes API'sine kendi API'sini ekler (v1.ext.cattle.io) ve onu 6666'dan sunar.
+  # Kontrol düzlemi bu porta ulaşamazsa Rancher açılmaz. Kaynak sadece cluster SG'si.
+  node_security_group_additional_rules = {
+    ingress_cluster_6666_rancher = {
+      description                   = "Cluster API to node 6666/tcp Rancher extension API"
+      protocol                      = "tcp"
+      from_port                     = 6666
+      to_port                       = 6666
+      type                          = "ingress"
+      source_cluster_security_group = true
+    }
+  }
+
   # Boundary eks-auth'a izin vermediği için Pod Identity yerine IRSA
   enable_irsa = true
 
